@@ -1,0 +1,27 @@
+version: "3.9"
+
+services:
+  identity-service:
+    build: ./services/identity-service
+    ports:
+      - "8001:8000"
+
+  licensing-service:
+    build: ./services/licensing-service
+    ports:
+      - "8002:8000"
+
+  payment-service:
+    build: ./services/payment-service
+    ports:
+      - "8003:8000"
+
+  document-service:
+    build: ./services/document-service
+    ports:
+      - "8004:8000"
+
+  kiosk-sync-service:
+    build: ./services/kiosk-sync-service
+    ports:
+      - "8005:8000"
