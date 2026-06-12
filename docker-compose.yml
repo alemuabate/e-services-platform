@@ -194,8 +194,8 @@ services:
 
   audit-service:
     build:
-      context: ./audit-service
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: audit-service/Dockerfile
     restart: unless-stopped
     env_file: .env
     environment:
@@ -227,8 +227,8 @@ services:
 
   service-registry:
     build:
-      context: ./service-registry
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: service-registry/Dockerfile
     restart: unless-stopped
     env_file: .env
     environment:
@@ -256,8 +256,8 @@ services:
 
   application-engine:
     build:
-      context: ./application-engine
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: application-engine/Dockerfile
     restart: unless-stopped
     env_file: .env
     environment:
@@ -287,8 +287,8 @@ services:
 
   application-engine-worker:
     build:
-      context: ./application-engine
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: application-engine/Dockerfile
     restart: unless-stopped
     env_file: .env
     command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=4
@@ -304,8 +304,8 @@ services:
 
   notification-service:
     build:
-      context: ./notification-service
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: notification-service/Dockerfile
     restart: unless-stopped
     env_file: .env
     environment:
@@ -333,8 +333,8 @@ services:
 
   document-service:
     build:
-      context: ./document-service
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: document-service/Dockerfile
     restart: unless-stopped
     env_file: .env
     environment:

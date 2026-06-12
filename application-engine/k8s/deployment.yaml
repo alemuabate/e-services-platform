@@ -1,0 +1,59 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: application-engine
+  namespace: eservices-core
+  labels:
+    app: application-engine
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: application-engine
+  template:
+    metadata:
+      labels:
+        app: application-engine
+    spec:
+      containers:
+        - name: application-engine
+          image: eservices/application-engine:latest
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: application-engine-config
+            - secretRef:
+                name: application-engine-secrets
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: application-engine
+  namespace: eservices-core
+spec:
+  selector:
+    app: application-engine
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 8000

@@ -1,71 +1,48 @@
-"""
-Notification Service — Push Channel
-Firebase Cloud Messaging (FCM) push notification adapter.
-"""
-from __future__ import annotations
-
 import logging
-
 import httpx
 
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-FCM_ENDPOINT = "https://fcm.googleapis.com/fcm/send"
 
-
-async def send_push(
-    device_token: str,
-    title: str,
-    body: str,
-    data: dict | None = None,
-    image_url: str | None = None,
-) -> bool:
+async def send_push(token: str, title: str, body: str, data: dict | None = None) -> bool:
     """
-    Send a push notification via Firebase Cloud Messaging.
-
-    Args:
-        device_token: FCM registration token
-        title: Notification title
-        body: Notification body text
-        data: Optional key-value data payload
-        image_url: Optional notification image
+    Sends a push notification via Firebase Cloud Messaging (FCM) legacy HTTP API.
     """
-    if not settings.FCM_SERVER_KEY:
-        logger.warning("FCM_SERVER_KEY not configured. Push notification skipped.")
-        return False
+    if settings.FCM_SERVER_KEY == "CHANGE_ME" or not settings.FCM_SERVER_KEY:
+        logger.warning("Push not sent: FCM_SERVER_KEY is not configured. Mocking Push: %s -> %s: %s", token, title, body)
+        return True  # Mock success in development
 
-    payload: dict = {
-        "to": device_token,
+    url = "https://fcm.googleapis.com/fcm/send"
+    headers = {
+        "Authorization": f"key={settings.FCM_SERVER_KEY}",
+        "Content-Type": "application/json"
+    }
+    payload = {
+        "to": token,
         "notification": {
             "title": title,
             "body": body,
+            "sound": "default"
         },
-    }
-
-    if image_url:
-        payload["notification"]["image"] = image_url
-
-    if data:
-        payload["data"] = data
-
-    headers = {
-        "Authorization": f"key={settings.FCM_SERVER_KEY}",
-        "Content-Type": "application/json",
+        "data": data or {}
     }
 
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            resp = await client.post(FCM_ENDPOINT, json=payload, headers=headers)
-            resp.raise_for_status()
-            result = resp.json()
-            success = result.get("success", 0) > 0
-            if success:
-                logger.info("Push notification sent: %s", title)
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+            if resp.status_code == 200:
+                resp_json = resp.json()
+                if resp_json.get("success", 0) > 0:
+                    logger.info("Push notification sent successfully to %s", token)
+                    return True
+                else:
+                    logger.error("FCM returned failure: %s", resp.text)
+                    return False
             else:
-                logger.warning("FCM push failed: %s", result)
-            return success
+                logger.error("FCM API error: status %d body %s", resp.status_code, resp.text)
+                return False
     except Exception as e:
-        logger.error("Push notification error: %s", e)
+        logger.error("Failed to send push notification to %s: %s", token, e)
         return False

@@ -1,61 +1,50 @@
-"""
-Notification Service — SMS Channel
-Africa's Talking SMS adapter for Ethiopian mobile networks.
-"""
-from __future__ import annotations
-
 import logging
-
 import httpx
 
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-AT_API_BASE = "https://api.africastalking.com/version1"
-AT_SANDBOX_BASE = "https://api.sandbox.africastalking.com/version1"
 
-
-async def send_sms(
-    to_phone: str,
-    message: str,
-    sender_id: str | None = None,
-) -> bool:
+async def send_sms(phone_number: str, message: str) -> bool:
     """
-    Send an SMS via Africa's Talking API.
-
-    Args:
-        to_phone: Recipient phone number in E.164 format (e.g. +251912345678)
-        message: SMS body text (max 160 chars per segment)
-        sender_id: Override the default sender ID
+    Sends an SMS using Africa's Talking REST API via httpx.
     """
-    base = AT_SANDBOX_BASE if settings.AT_USERNAME == "sandbox" else AT_API_BASE
+    if settings.AT_API_KEY == "CHANGE_ME" or not settings.AT_API_KEY:
+        logger.warning("SMS not sent: AT_API_KEY is not configured. Mocking SMS send: %s -> %s", phone_number, message)
+        return True  # Mock success in development if not configured
 
-    payload = {
-        "username": settings.AT_USERNAME,
-        "to": to_phone,
-        "message": message,
-        "from": sender_id or settings.AT_SENDER_ID,
-    }
-
+    url = "https://api.africastalking.com/version1/messaging"
     headers = {
-        "apiKey": settings.AT_API_KEY,
         "Accept": "application/json",
         "Content-Type": "application/x-www-form-urlencoded",
+        "apiKey": settings.AT_API_KEY
     }
+    data = {
+        "username": settings.AT_USERNAME,
+        "to": phone_number,
+        "message": message
+    }
+    if settings.AT_SENDER_ID and settings.AT_SENDER_ID != "CHANGE_ME":
+        data["from"] = settings.AT_SENDER_ID
 
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            resp = await client.post(f"{base}/messaging", data=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
-            recipients = data.get("SMSMessageData", {}).get("Recipients", [])
-            success = any(r.get("status") == "Success" for r in recipients)
-            if success:
-                logger.info("SMS sent to %s", to_phone[-4:] + "****")
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(url, headers=headers, data=data)
+            
+            if resp.status_code in (200, 201):
+                resp_json = resp.json()
+                recipients = resp_json.get("SMSMessageData", {}).get("Recipients", [])
+                for r in recipients:
+                    if r.get("status") in ("Success", "Sent"):
+                        logger.info("SMS successfully sent to %s via Africa's Talking.", phone_number)
+                        return True
+                    else:
+                        logger.error("SMS failed for %s: %s", phone_number, r.get("status"))
+                return False
             else:
-                logger.warning("SMS delivery uncertain for %s: %s", to_phone, data)
-            return success
+                logger.error("Africa's Talking API error: status %d body %s", resp.status_code, resp.text)
+                return False
     except Exception as e:
-        logger.error("SMS send failed to %s: %s", to_phone, e)
+        logger.error("Failed to send SMS to %s: %s", phone_number, e)
         return False

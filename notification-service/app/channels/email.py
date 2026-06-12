@@ -1,80 +1,48 @@
-"""
-Notification Service — Email Channel
-Async SMTP email sender with Jinja2 HTML templates.
-"""
-from __future__ import annotations
-
+import asyncio
 import logging
-from email.mime.multipart import MIMEMultipart
+import smtplib
 from email.mime.text import MIMEText
-
-import aiosmtplib
-from jinja2 import Environment, PackageLoader, select_autoescape
+from email.mime.multipart import MIMEMultipart
 
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-# Jinja2 template environment
-try:
-    jinja_env = Environment(
-        loader=PackageLoader("app", "templates"),
-        autoescape=select_autoescape(["html", "xml"]),
-    )
-except Exception:
-    from jinja2 import DictLoader
-    jinja_env = Environment(loader=DictLoader({}))
 
-
-async def send_email(
-    to_email: str,
-    subject: str,
-    template_name: str | None = None,
-    template_vars: dict | None = None,
-    html_body: str | None = None,
-    text_body: str | None = None,
-) -> bool:
-    """
-    Send an email via SMTP.
-
-    Args:
-        to_email: Recipient email address
-        subject: Email subject
-        template_name: Jinja2 template name (e.g. "welcome.html")
-        template_vars: Variables to render into the template
-        html_body: Raw HTML (used if template_name not given)
-        text_body: Plain text fallback
-    """
-    if template_name:
-        try:
-            tmpl = jinja_env.get_template(template_name)
-            html_body = tmpl.render(**(template_vars or {}))
-        except Exception as e:
-            logger.warning("Template '%s' not found: %s", template_name, e)
-            html_body = html_body or f"<p>{text_body or subject}</p>"
-
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
+def _send_email_sync(to_email: str, subject: str, body: str, is_html: bool = True):
+    msg = MIMEMultipart()
     msg["From"] = f"{settings.SMTP_FROM_NAME} <{settings.SMTP_USERNAME}>"
     msg["To"] = to_email
+    msg["Subject"] = subject
 
-    if text_body:
-        msg.attach(MIMEText(text_body, "plain"))
-    if html_body:
-        msg.attach(MIMEText(html_body, "html"))
+    msg.attach(MIMEText(body, "html" if is_html else "plain"))
 
     try:
-        await aiosmtplib.send(
-            msg,
-            hostname=settings.SMTP_HOST,
-            port=settings.SMTP_PORT,
-            username=settings.SMTP_USERNAME,
-            password=settings.SMTP_PASSWORD,
-            use_tls=settings.SMTP_USE_TLS,
-            start_tls=not settings.SMTP_USE_TLS,
-        )
-        logger.info("Email sent to %s: %s", to_email, subject)
+        # Connect to SMTP server
+        if settings.SMTP_USE_TLS:
+            server = smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10)
+            server.starttls()
+        else:
+            server = smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10)
+
+        # Login and send
+        if settings.SMTP_PASSWORD and settings.SMTP_PASSWORD != "CHANGE_ME":
+            server.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
+            
+        server.send_message(msg)
+        server.quit()
+        logger.info("Email sent to %s successfully.", to_email)
         return True
     except Exception as e:
-        logger.error("Email send failed to %s: %s", to_email, e)
+        logger.error("Failed to send email to %s: %s", to_email, e)
+        raise e
+
+
+async def send_email(to_email: str, subject: str, body: str, is_html: bool = True) -> bool:
+    """Send an email asynchronously by offloading to a thread executor."""
+    loop = asyncio.get_running_loop()
+    try:
+        await loop.run_in_executor(None, _send_email_sync, to_email, subject, body, is_html)
+        return True
+    except Exception:
         return False

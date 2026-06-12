@@ -1,36 +1,43 @@
-"""
-Notification Service — Application Entry Point
-Multi-channel (Email/SMS/Push) async notification service.
-"""
-from __future__ import annotations
-
-import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.router import router
 from app.core.config import settings
 from app.core.database import init_db
-from app.api.router import router
-
-logging.basicConfig(level=settings.LOG_LEVEL, format="%(asctime)s | %(levelname)-8s | %(message)s")
-logger = logging.getLogger(__name__)
+from app.consumers.notification_consumer import notification_consumer
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Initialize DB tables
     await init_db()
-    import asyncio
-    from app.consumers.notification_consumer import start_notification_consumer
-    consumer_task = asyncio.create_task(start_notification_consumer())
-    logger.info("Notification Service started.")
+    
+    # Start consumer loop
+    await notification_consumer.start()
+    
     yield
-    consumer_task.cancel()
+    
+    # Close consumer loop on shutdown
+    await notification_consumer.stop()
 
 
-app = FastAPI(title="Notification Service", version="1.0.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app = FastAPI(
+    title="Notification Service API",
+    version="1.0.0",
+    description="Notification Service microservice for the E-Services Platform",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 app.include_router(router)
 
 

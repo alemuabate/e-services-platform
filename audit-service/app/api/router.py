@@ -1,5 +1,5 @@
 from fastapi import APIRouter
-from app.api.v1.logs import router as logs_router
+from app.api.v1 import logs
 
-router = APIRouter()
-router.include_router(logs_router)
+router = APIRouter(prefix="/api/v1")
+router.include_router(logs.router, prefix="/audit", tags=["Audit Logs"])
