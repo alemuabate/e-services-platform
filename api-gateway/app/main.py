@@ -16,6 +16,7 @@ from redis.asyncio import Redis
 from app.core.config import settings
 from app.middleware.rate_limiter import RateLimitMiddleware
 from app.middleware.request_logger import RequestLoggerMiddleware
+from app.middleware.security_headers import SecurityHeadersMiddleware
 
 logging.basicConfig(level=settings.LOG_LEVEL, format="%(asctime)s | %(levelname)-8s | %(message)s")
 logger = logging.getLogger(__name__)
@@ -38,16 +39,39 @@ app = FastAPI(
     title="E-Services API Gateway",
     version="1.0.0",
     lifespan=lifespan,
-    docs_url="/gateway/docs",
+    docs_url="/gateway/docs" if settings.ENVIRONMENT != "production" else None,
+    redoc_url="/gateway/redoc" if settings.ENVIRONMENT != "production" else None,
 )
 
-app.add_middleware(CORSMiddleware, allow_origins=settings.CORS_ORIGINS, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+# ── Security Middleware (order matters) ──────────────────────────────────────
+# 1. Security headers on all responses
+app.add_middleware(SecurityHeadersMiddleware)
+
+# 2. Rate limiting per user/IP
+app.add_middleware(
+    RateLimitMiddleware,
+    redis_url=settings.GATEWAY_REDIS_URL,
+    max_requests=settings.RATE_LIMIT_REQUESTS_PER_MINUTE,
+)
+
+# 3. Request logging for audit trail
 app.add_middleware(RequestLoggerMiddleware)
-app.add_middleware(RateLimitMiddleware, redis_url=settings.GATEWAY_REDIS_URL, max_requests=settings.RATE_LIMIT_REQUESTS_PER_MINUTE)
+
+# 4. CORS (explicit origins and methods only)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+    allow_headers=settings.ALLOWED_HEADERS,
+    expose_headers=["X-Request-ID", "X-RateLimit-Limit", "X-RateLimit-Remaining"],
+    max_age=3600,
+)
 
 
 @app.get("/health", tags=["Health"])
 async def health():
+    """Liveness probe — accessible internally only (configure firewall)."""
     return {"status": "ok", "service": "api-gateway"}
 
 

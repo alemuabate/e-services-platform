@@ -1,98 +1,118 @@
 """
-Identity Service — Application Settings
-Loads configuration from environment variables using Pydantic BaseSettings.
+Identity Service configuration with security settings.
+All sensitive values are loaded from environment variables.
 """
-from functools import lru_cache
-from pathlib import Path
+import json
+import os
+from typing import List
 
-from pydantic import AnyUrl, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    """Identity Service configuration."""
 
-    # ── General ──────────────────────────────────────────────
+    # Application
     APP_NAME: str = "E-Services Identity Platform"
+    ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
+    LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
     SERVICE_NAME: str = "identity-service"
-    ENVIRONMENT: str = "development"
-    LOG_LEVEL: str = "INFO"
-    PORT: int = 8001
-    DEBUG: bool = False
+    SECRET_KEY: str = os.getenv("SECRET_KEY", "change-me-in-production")
 
-    CORS_ORIGINS: list[str] = [
-        "http://localhost:3000",
-        "http://localhost:8000",
-    ]
-
-    # ── Database ──────────────────────────────────────────────
-    IDENTITY_DB_URL: str = (
-        "postgresql+asyncpg://identity_user:identity_pass@localhost:5432/identity_db"
+    # Database (ASYNC)
+    IDENTITY_DB_URL: str = os.getenv(
+        "IDENTITY_DB_URL",
+        "postgresql+asyncpg://identity_user:identity_pass@postgres:5432/identity_db"
     )
-    DB_POOL_SIZE: int = 10
-    DB_MAX_OVERFLOW: int = 20
-    DB_POOL_TIMEOUT: int = 30
 
-    # ── Redis ─────────────────────────────────────────────────
-    IDENTITY_REDIS_URL: str = "redis://localhost:6379/0"
-    REDIS_TOKEN_BLACKLIST_TTL: int = 60 * 60 * 24 * 7  # 7 days
+    # Redis
+    IDENTITY_REDIS_URL: str = os.getenv(
+        "IDENTITY_REDIS_URL",
+        "redis://redis:6379/0"
+    )
 
-    # ── JWT ───────────────────────────────────────────────────
-    JWT_ALGORITHM: str = "RS256"
-    JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
-    JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = 7
-    JWT_PRIVATE_KEY_PATH: str = "secrets/jwt_private.pem"
-    JWT_PUBLIC_KEY_PATH: str = "secrets/jwt_public.pem"
+    # JWT Configuration
+    JWT_ALGORITHM: str = os.getenv("JWT_ALGORITHM", "RS256")
+    JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = int(
+        os.getenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", "30")
+    )
+    JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = int(
+        os.getenv("JWT_REFRESH_TOKEN_EXPIRE_DAYS", "7")
+    )
+    JWT_PRIVATE_KEY_PATH: str = os.getenv("JWT_PRIVATE_KEY_PATH", "/run/secrets/jwt_private.pem")
+    JWT_PUBLIC_KEY_PATH: str = os.getenv("JWT_PUBLIC_KEY_PATH", "/run/secrets/jwt_public.pem")
+
+    # MFA
+    MFA_ISSUER_NAME: str = os.getenv("MFA_ISSUER_NAME", "Ethiopian E-Services Platform")
+    MFA_OTP_INTERVAL: int = int(os.getenv("MFA_OTP_INTERVAL", "30"))
+
+    # CORS (SECURITY: Parse from JSON)
+    CORS_ORIGINS_STR: str = os.getenv(
+        "CORS_ORIGINS",
+        '["http://localhost:3000"]'
+    )
 
     @property
-    def JWT_PRIVATE_KEY(self) -> str:
-        return Path(self.JWT_PRIVATE_KEY_PATH).read_text()
+    def CORS_ORIGINS(self) -> List[str]:
+        """Parse CORS origins from JSON string."""
+        try:
+            origins = json.loads(self.CORS_ORIGINS_STR)
+            if not isinstance(origins, list):
+                raise ValueError("CORS_ORIGINS must be a JSON array")
+            # Validate no wildcards in production
+            if self.ENVIRONMENT == "production":
+                for origin in origins:
+                    if "*" in origin:
+                        raise ValueError(
+                            "Wildcard CORS origins not allowed in production"
+                        )
+            return origins
+        except json.JSONDecodeError as e:
+            raise ValueError(f"Invalid CORS_ORIGINS JSON: {e}")
 
-    @property
-    def JWT_PUBLIC_KEY(self) -> str:
-        return Path(self.JWT_PUBLIC_KEY_PATH).read_text()
+    # PKI Configuration
+    PKI_CA_ROOT_PATH: str = os.getenv("PKI_CA_ROOT_PATH", "/run/secrets/ca_root.pem")
+    PKI_CA_ROOT_KEY_PATH: str = os.getenv("PKI_CA_ROOT_KEY_PATH", "/run/secrets/ca_root_key.pem")
+    PKI_CA_ISSUING_PATH: str = os.getenv("PKI_CA_ISSUING_PATH", "/run/secrets/ca_issuing.pem")
+    PKI_CA_ISSUING_KEY_PATH: str = os.getenv("PKI_CA_ISSUING_KEY_PATH", "/run/secrets/ca_issuing_key.pem")
+    PKI_CA_KEY_PASSWORD: str = os.getenv("PKI_CA_KEY_PASSWORD", "change-me-in-production")
+    PKI_CRL_PATH: str = os.getenv("PKI_CRL_PATH", "/data/pki/crl.pem")
+    TSA_URL: str = os.getenv("TSA_URL", "http://timestamp.digicert.com")
 
-    # ── MFA ───────────────────────────────────────────────────
-    MFA_ISSUER_NAME: str = "Ethiopian E-Services Platform"
-    MFA_OTP_INTERVAL: int = 30
-    MAX_FAILED_LOGIN_ATTEMPTS: int = 5
-    ACCOUNT_LOCK_DURATION_MINUTES: int = 30
-
-    # ── Fayda / eID ───────────────────────────────────────────
-    FAYDA_OIDC_DISCOVERY_URL: str = (
+    # Fayda/eID OIDC Integration
+    FAYDA_OIDC_DISCOVERY_URL: str = os.getenv(
+        "FAYDA_OIDC_DISCOVERY_URL",
         "https://oidc.fayda.et/.well-known/openid-configuration"
     )
-    FAYDA_CLIENT_ID: str = ""
-    FAYDA_CLIENT_SECRET: str = ""
-    FAYDA_REDIRECT_URI: str = "https://eservices.gov.et/auth/fayda/callback"
-    FAYDA_SCOPES: str = "openid profile email phone national_id"
+    FAYDA_CLIENT_ID: str = os.getenv("FAYDA_CLIENT_ID", "change-me-in-production")
+    FAYDA_CLIENT_SECRET: str = os.getenv("FAYDA_CLIENT_SECRET", "change-me-in-production")
+    FAYDA_REDIRECT_URI: str = os.getenv(
+        "FAYDA_REDIRECT_URI",
+        "https://eservices.gov.et/auth/fayda/callback"
+    )
+    FAYDA_SCOPES: str = os.getenv(
+        "FAYDA_SCOPES",
+        "openid profile email phone national_id"
+    )
 
-    # ── PKI ───────────────────────────────────────────────────
-    PKI_CA_ROOT_PATH: str = "secrets/ca_root.pem"
-    PKI_CA_ROOT_KEY_PATH: str = "secrets/ca_root_key.pem"
-    PKI_CA_ISSUING_PATH: str = "secrets/ca_issuing.pem"
-    PKI_CA_ISSUING_KEY_PATH: str = "secrets/ca_issuing_key.pem"
-    PKI_CA_KEY_PASSWORD: str = "changeme"
-    PKI_CRL_PATH: str = "/data/pki/crl.pem"
+    # Password Policy
+    PASSWORD_MIN_LENGTH: int = int(os.getenv("PASSWORD_MIN_LENGTH", "12"))
+    PASSWORD_REQUIRE_UPPERCASE: bool = os.getenv("PASSWORD_REQUIRE_UPPERCASE", "true").lower() == "true"
+    PASSWORD_REQUIRE_DIGITS: bool = os.getenv("PASSWORD_REQUIRE_DIGITS", "true").lower() == "true"
+    PASSWORD_REQUIRE_SPECIAL: bool = os.getenv("PASSWORD_REQUIRE_SPECIAL", "true").lower() == "true"
 
-    # ── TSA ───────────────────────────────────────────────────
-    TSA_URL: str = "http://timestamp.digicert.com"
+    # Security Headers
+    ALLOWED_METHODS: List[str] = ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"]
+    ALLOWED_HEADERS: List[str] = [
+        "Content-Type",
+        "Authorization",
+        "X-Request-ID",
+        "X-Correlation-ID",
+    ]
 
-    # ── RabbitMQ ──────────────────────────────────────────────
-    AUDIT_RABBITMQ_URL: str = "amqp://rabbit_user:rabbit_pass@rabbitmq:5672/"
-    AUDIT_QUEUE: str = "audit.events"
-
-    @field_validator("CORS_ORIGINS", mode="before")
-    @classmethod
-    def parse_cors(cls, v: str | list) -> list[str]:
-        if isinstance(v, str):
-            return [origin.strip() for origin in v.split(",")]
-        return v
-
-
-@lru_cache
-def get_settings() -> Settings:
-    return Settings()
+    class Config:
+        env_file = ".env"
+        case_sensitive = True
 
 
-settings = get_settings()
+settings = Settings()

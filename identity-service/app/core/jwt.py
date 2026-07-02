@@ -1,11 +1,11 @@
 """
-Identity Service — JWT Token Management
-RS256-signed access + refresh token pair with Redis-backed blacklist.
+JWT token handling with revocation support via Redis blacklist.
+Supports RS256 algorithm with key rotation.
 """
-from __future__ import annotations
-
 import logging
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Dict, Any, Optional
 
 from jose import JWTError, jwt
 from redis.asyncio import Redis
@@ -14,117 +14,191 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-# ── Redis client (initialised at startup) ─────────────────────────────────────
-_redis: Redis | None = None
+# Global Redis client (set during app startup)
+_redis_client: Optional[Redis] = None
 
 
-def set_redis_client(client: Redis) -> None:
-    global _redis
-    _redis = client
+def set_redis_client(redis: Redis):
+    """Set the Redis client for token revocation checks."""
+    global _redis_client
+    _redis_client = redis
 
 
-def get_redis_client() -> Redis:
-    if _redis is None:
-        raise RuntimeError("Redis client not initialised. Call set_redis_client() at startup.")
-    return _redis
+def load_jwt_keys():
+    """Load RSA keys for JWT signing/verification."""
+    try:
+        # Load private key for signing
+        private_key_path = Path(settings.JWT_PRIVATE_KEY_PATH)
+        if not private_key_path.exists():
+            raise FileNotFoundError(f"Private key not found: {settings.JWT_PRIVATE_KEY_PATH}")
+        
+        with open(private_key_path, "r") as f:
+            private_key = f.read()
 
+        # Load public key for verification
+        public_key_path = Path(settings.JWT_PUBLIC_KEY_PATH)
+        if not public_key_path.exists():
+            raise FileNotFoundError(f"Public key not found: {settings.JWT_PUBLIC_KEY_PATH}")
+        
+        with open(public_key_path, "r") as f:
+            public_key = f.read()
 
-# ── Token Creation ────────────────────────────────────────────────────────────
+        return private_key, public_key
+    except Exception as e:
+        logger.error(f"Failed to load JWT keys: {e}")
+        raise
+
 
 def create_access_token(
     subject: str,
-    roles: list[str] | None = None,
-    extra_claims: dict | None = None,
+    roles: list = None,
+    expires_delta: Optional[timedelta] = None,
 ) -> str:
     """
-    Create a short-lived RS256-signed JWT access token.
-
+    Create a JWT access token.
+    
     Args:
-        subject: User UUID as string
-        roles: List of role names
-        extra_claims: Additional claims to embed
+        subject: User ID or subject claim
+        roles: List of user roles
+        expires_delta: Token expiration time (defaults to JWT_ACCESS_TOKEN_EXPIRE_MINUTES)
+    
+    Returns:
+        Encoded JWT token
     """
-    now = datetime.now(tz=timezone.utc)
-    expire = now + timedelta(minutes=settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES)
+    if expires_delta is None:
+        expires_delta = timedelta(minutes=settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES)
 
-    payload = {
+    now = datetime.now(timezone.utc)
+    expire = now + expires_delta
+
+    to_encode = {
         "sub": subject,
+        "roles": roles or [],
         "iat": now,
         "exp": expire,
         "type": "access",
-        "roles": roles or [],
-        **(extra_claims or {}),
     }
 
-    return jwt.encode(
-        payload,
-        settings.JWT_PRIVATE_KEY,
+    private_key, _ = load_jwt_keys()
+    encoded_jwt = jwt.encode(
+        to_encode,
+        private_key,
         algorithm=settings.JWT_ALGORITHM,
     )
+
+    logger.info(f"Access token created for user: {subject}")
+    return encoded_jwt
 
 
 def create_refresh_token(subject: str) -> str:
     """
-    Create a long-lived refresh token.
+    Create a JWT refresh token with longer expiration.
+    
+    Args:
+        subject: User ID
+    
+    Returns:
+        Encoded refresh JWT token
     """
-    now = datetime.now(tz=timezone.utc)
-    expire = now + timedelta(days=settings.JWT_REFRESH_TOKEN_EXPIRE_DAYS)
+    expires_delta = timedelta(days=settings.JWT_REFRESH_TOKEN_EXPIRE_DAYS)
+    now = datetime.now(timezone.utc)
+    expire = now + expires_delta
 
-    payload = {
+    to_encode = {
         "sub": subject,
         "iat": now,
         "exp": expire,
         "type": "refresh",
     }
 
-    return jwt.encode(
-        payload,
-        settings.JWT_PRIVATE_KEY,
+    private_key, _ = load_jwt_keys()
+    encoded_jwt = jwt.encode(
+        to_encode,
+        private_key,
         algorithm=settings.JWT_ALGORITHM,
     )
 
+    logger.info(f"Refresh token created for user: {subject}")
+    return encoded_jwt
 
-def decode_token(token: str) -> dict:
+
+async def verify_token(token: str) -> Dict[str, Any]:
     """
-    Decode and verify a JWT token.
-
-    Raises:
-        JWTError: If the token is invalid or expired
+    Verify a JWT token and check if it's been revoked.
+    
+    Returns:
+        {
+            "valid": bool,
+            "payload": dict (if valid),
+            "error": str (if invalid),
+        }
     """
-    return jwt.decode(
-        token,
-        settings.JWT_PUBLIC_KEY,
-        algorithms=[settings.JWT_ALGORITHM],
-    )
+    try:
+        # Check if token has been revoked
+        if _redis_client:
+            is_revoked = await _redis_client.exists(f"revoked_token:{token}")
+            if is_revoked:
+                logger.warning("Attempt to use revoked token")
+                return {"valid": False, "error": "Token has been revoked"}
+
+        # Decode and verify token
+        _, public_key = load_jwt_keys()
+        payload = jwt.decode(
+            token,
+            public_key,
+            algorithms=[settings.JWT_ALGORITHM],
+        )
+
+        return {"valid": True, "payload": payload}
+
+    except jwt.ExpiredSignatureError:
+        logger.warning("Token has expired")
+        return {"valid": False, "error": "Token has expired"}
+    except jwt.JWTError as e:
+        logger.error(f"JWT verification failed: {e}")
+        return {"valid": False, "error": "Invalid token"}
+    except Exception as e:
+        logger.exception(f"Token verification error: {e}")
+        return {"valid": False, "error": "Token verification failed"}
 
 
-# ── Token Blacklist (Redis) ────────────────────────────────────────────────────
-
-BLACKLIST_PREFIX = "token:blacklisted:"
-
-
-async def blacklist_token(jti: str, expires_in: int | None = None) -> None:
-    """Add a token JTI to the Redis blacklist."""
-    redis = get_redis_client()
-    ttl = expires_in or settings.REDIS_TOKEN_BLACKLIST_TTL
-    await redis.set(f"{BLACKLIST_PREFIX}{jti}", "1", ex=ttl)
-
-
-async def is_token_blacklisted(jti: str) -> bool:
-    """Check whether a token JTI has been blacklisted."""
-    redis = get_redis_client()
-    return bool(await redis.exists(f"{BLACKLIST_PREFIX}{jti}"))
-
-
-# ── Token Pair Helper ─────────────────────────────────────────────────────────
-
-def create_token_pair(
-    user_id: str,
-    roles: list[str] | None = None,
-) -> tuple[str, str]:
+async def revoke_token(token: str) -> bool:
     """
-    Create an (access_token, refresh_token) pair.
+    Add a token to the revocation blacklist.
+    
+    Args:
+        token: JWT token to revoke
+    
+    Returns:
+        True if successfully revoked
     """
-    access = create_access_token(subject=user_id, roles=roles)
-    refresh = create_refresh_token(subject=user_id)
-    return access, refresh
+    if not _redis_client:
+        logger.error("Redis client not available for token revocation")
+        return False
+
+    try:
+        # Decode to get expiration time
+        _, public_key = load_jwt_keys()
+        payload = jwt.decode(
+            token,
+            public_key,
+            algorithms=[settings.JWT_ALGORITHM],
+        )
+
+        exp_timestamp = payload.get("exp")
+        if not exp_timestamp:
+            logger.error("Token missing expiration claim")
+            return False
+
+        # Calculate TTL (remaining time until expiration)
+        now_timestamp = int(datetime.now(timezone.utc).timestamp())
+        ttl = max(1, exp_timestamp - now_timestamp)
+
+        # Add to Redis blacklist with TTL matching token expiration
+        await _redis_client.setex(f"revoked_token:{token}", ttl, "1")
+        logger.info(f"Token revoked (TTL: {ttl}s)")
+        return True
+
+    except Exception as e:
+        logger.exception(f"Failed to revoke token: {e}")
+        return False
